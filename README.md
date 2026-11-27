@@ -1,225 +1,115 @@
-# Task 2: AI Agent with Tool Calling
+# AI Agent with Tool Calling
 
-A modular chatbot that dynamically decides whether to answer directly or invoke tools (Safe Calculator, Open-Meteo Weather, Wikipedia Search), sequences multi-step tool calls, and synthesizes clear, polite responses.
+A chatbot that decides for itself when it needs a tool. It can **do math**, **check live weather** and **search Wikipedia**, and it can chain tools together, for example getting the weather and then converting it to Fahrenheit. For simple questions it just answers directly.
 
-Built with **Python**, **Streamlit**, and **Groq API** (OpenAI-compatible tool calling format).
+**Live app:** https://ai-agent-tool-calling-xax9pz9munbfvslqcqrzay.streamlit.app/
 
----
+![The agent fetching Bengaluru's weather and converting it to Fahrenheit using two tools](docs/screenshot.png)
 
-## 🤖 Model Choice, Rationale & Free-Tier Limits
-
-This project uses **`openai/gpt-oss-120b`** (with dynamic fallbacks to `llama-3.3-70b-versatile` and `qwen/qwen3.8-27b`) hosted on Groq.
-
-- **Why this model?**
-  1. **Reliable Tool Calling:** Emits well-formed JSON tool calls matching the parameter schemas instead of attempting to generate raw text responses.
-  2. **Smart Routing:** Accurately recognizes conversational greetings ("Hi") and general conceptual queries ("What is machine learning?") to answer directly without unnecessary tool calls.
-  3. **Multi-Step Sequencing:** Successfully handles sequential workflows (e.g., calling weather first, then calculating a Fahrenheit conversion).
-  4. **Context Retention:** Maintains multi-turn conversational memory so follow-up queries like *"What about Chennai?"* retain the weather context.
-- **Free-Tier Limits & Graceful Handling:**
-  - Groq provides generous free-tier rate limits (up to 250,000 tokens/minute and 1,000 requests/minute depending on tier).
-  - If a rate limit is reached or the network fails, the agent catches the exception and returns a friendly error message rather than crashing.
-
----
-
-## 🏗️ Architecture & Decision Logic
-
-The agent operates an autonomous **ReAct tool-orchestration loop** (bounded by a 5-iteration limit):
+## How it works
 
 ```mermaid
-flowchart TD
-    A([User Message]) --> B[Streamlit Chat UI]
-    B --> C[Append to Multi-turn Memory\nst.session_state]
-    C --> D[Groq LLM with Tool Schemas\nopenai/gpt-oss-120b]
-    D --> E{Tool Call Requested?}
-    
-    E -- No: Direct Answer --> F[Format & Synthesize Response]
-    E -- Yes: Tool Routing --> G[Validate & Parse Arguments]
-    
-    G --> H{Tool Selector}
-    H -->|calculate| I[Safe AST Math Parser]
-    H -->|get_weather| J[Open-Meteo Geocoding & Forecast API]
-    H -->|search_wikipedia| K[Wikipedia Search & Summary API]
-    
-    I --> L[Format Tool Result as JSON]
-    J --> L
-    K --> L
-    
-    L --> M[Append Result to Conversation Context]
-    M --> D
-    
-    F --> N[Display in Chat UI & Show Tool Inspector]
-    N --> O([Awaiting Next Turn])
+flowchart LR
+    A[User message] --> B[Groq LLM + tool list]
+    B -->|answers directly| E[Reply]
+    B -->|asks for a tool| C[Run the tool]
+    C -->|result goes back| B
 ```
 
----
+1. Your message is added to the chat history, so follow-ups like *"What about Chennai?"* work.
+2. The history and the three tool descriptions are sent to the LLM.
+3. The LLM either **answers directly** or **asks for a tool**, with arguments as JSON.
+4. The app runs the tool and returns the result to the LLM, which can then call another tool or write the final answer.
+5. This repeats at most **5 times** per message, so it can never loop forever.
 
-## 🛠️ Tool Registry & Parameter Schemas
+Every reply that used tools has a **Tool Inspector** showing which tools ran, with what inputs, and what they returned.
 
-All 3 tools are completely free to query and require no external API keys.
+## Tools
 
-| Tool Name | Purpose | Parameters | Schema Type | Example Argument |
-|---|---|---|---|---|
-| `calculate` | Evaluates arithmetic and math expressions safely via AST. | `expression: string` | String (Required) | `{"expression": "(20.3 * 9/5) + 32"}` |
-| `get_weather` | Fetches live weather and temperatures worldwide via Open-Meteo. | `city: string` | String (Required) | `{"city": "Bengaluru"}` |
-| `search_wikipedia` | Searches Wikipedia for factual encyclopedic summaries. | `query: string` | String (Required) | `{"query": "Sundar Pichai"}` |
+All three are free and need no extra API keys.
 
-### Formal JSON Schemas (passed to Groq API)
+| Tool | What it does | Input |
+|---|---|---|
+| `calculate` | Solves math safely: `+ - * / **`, `sqrt`, `abs`, `round`, `sin`, `cos`, `log` | `expression` (string, required), e.g. `"(23.1 * 9/5) + 32"` |
+| `get_weather` | Live weather for any city (Open-Meteo geocoding, then forecast) | `city` (string, required), e.g. `"Bengaluru"` |
+| `search_wikipedia` | Short factual summary from Wikipedia | `query` (string, required), e.g. `"Sundar Pichai"` |
+
+<details>
+<summary>Exact JSON schema sent to the model (calculate shown; the others follow the same shape)</summary>
+
 ```json
-[
-  {
-    "type": "function",
-    "function": {
-      "name": "calculate",
-      "description": "Safely evaluate a mathematical expression. Use ONLY when user asks to calculate, compute, convert numbers, or solve math. Do NOT use for general text queries.",
-      "parameters": {
-        "type": "object",
-        "properties": {
-          "expression": {
-            "type": "string",
-            "description": "The mathematical expression to evaluate, e.g. '0.18 * 4250', '(100 + 20) / 4', 'sqrt(144)', or '2 ** 10'."
-          }
-        },
-        "required": ["expression"]
-      }
-    }
-  },
-  {
-    "type": "function",
-    "function": {
-      "name": "get_weather",
-      "description": "Get real-time live weather and temperature forecast for any city worldwide. Use when user asks about weather, temperature, humidity, or conditions in a location, including conversational follow-ups about another city (e.g., 'What about Mumbai?', 'How about Tokyo?').",
-      "parameters": {
-        "type": "object",
-        "properties": {
-          "city": {
-            "type": "string",
-            "description": "City name, e.g. 'Bengaluru', 'Delhi', 'London', 'Tokyo'."
-          }
-        },
-        "required": ["city"]
-      }
-    }
-  },
-  {
-    "type": "function",
-    "function": {
-      "name": "search_wikipedia",
-      "description": "Search Wikipedia for concise encyclopedic summaries about people, history, places, technologies, or notable concepts. Use when looking up specific factual entities.",
-      "parameters": {
-        "type": "object",
-        "properties": {
-          "query": {
-            "type": "string",
-            "description": "Topic, person, concept or entity to search on Wikipedia, e.g. 'Sundar Pichai'."
-          }
-        },
-        "required": ["query"]
-      }
+{
+  "type": "function",
+  "function": {
+    "name": "calculate",
+    "description": "Safely evaluate a mathematical expression. Use ONLY when user asks to calculate, compute, convert numbers, or solve math.",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "expression": { "type": "string", "description": "e.g. '0.18 * 4250', 'sqrt(144)', '2 ** 10'" }
+      },
+      "required": ["expression"]
     }
   }
-]
+}
 ```
+`get_weather` takes `{"city": string}` and `search_wikipedia` takes `{"query": string}`, both required. All schemas are in `TOOL_SCHEMAS` in `agent.py`.
+</details>
 
----
+### Why the calculator doesn't use `eval()`
 
-## 🛡️ Security: Why AST Parsing Instead of `eval()`?
+`eval()` runs any Python code, so a prompt like `__import__('os').system(...)` could take over the server. Instead, the calculator parses the expression into a syntax tree and allows only numbers, math operators and a short list of functions. Anything else is rejected. Exponents over 1,000 are also blocked, so `2**999999999` can't freeze the app.
 
-### The Vulnerability of `eval()`
-Using `eval(expr)` is a critical Remote Code Execution (RCE) hazard. An adversarial prompt or injection could execute arbitrary system commands:
-```python
-# DANGEROUS: Allows arbitrary code execution
-eval("__import__('os').system('rm -rf /')")
-```
+## Try these prompts
 
-### The AST Implementation (`tools/calculator.py`)
-Our calculator parses expressions into an Abstract Syntax Tree using Python's built-in `ast` module:
-1. **Node Whitelisting:** Only `ast.BinOp`, `ast.UnaryOp`, `ast.Constant`, and whitelisted functions (`sqrt`, `abs`, `round`, `sin`, `cos`, `log`) are evaluated.
-2. **Deny-By-Default:** Function calls, imports, attribute lookups (`__class__`, `__subclasses__`), and variable assignments raise a descriptive error without executing.
-3. **DoS Protection:** Exponents greater than 1,000 are rejected immediately to prevent CPU/memory exhaustion attacks (e.g. `2 ** 999999999`).
+| Prompt | What happens |
+|---|---|
+| `Hi, how are you?` | Answers directly, no tools |
+| `What is machine learning?` | Answers directly, no tools |
+| `Weather in Bengaluru?` | `get_weather` |
+| `What about Chennai?` | `get_weather`; remembers you were asking about weather |
+| `Who is Sundar Pichai?` | `search_wikipedia` |
+| `Weather in Delhi, and convert it to Fahrenheit` | `get_weather` → `calculate` |
+| `Weather in Xyzqwerty` | Politely says the city wasn't found |
+| `Calculate 10/0` | Politely explains division by zero |
 
----
+These prompts are also one-click buttons in the app's sidebar.
 
-## 🧪 Evaluation Test Prompts
+## Run it locally
 
-| # | Prompt | What it proves | Expected Behavior | Tools Used |
-|:---:|---|---|---|:---:|
-| 1 | `Hi, how are you?` | No forced tools | Normal conversational reply. **No** Tool Inspector expander. | None |
-| 2 | `What is machine learning?` | General knowledge goes direct | Direct conceptual explanation with **no** tool call. | None |
-| 3 | `Weather in Bengaluru?` | Second tool works | Fetches real-time temperature & conditions from Open-Meteo. | `get_weather` |
-| 4 | `What about Chennai?` | **Chat memory** | Understands Chennai refers to weather from context. | `get_weather` |
-| 5 | `Who is Sundar Pichai?` | Search tool | Factual encyclopedic summary from Wikipedia. | `search_wikipedia` |
-| 6 | `Weather in Delhi, and convert that temperature to Fahrenheit` | **Multiple tools in sequence** | Step 1: `get_weather`, Step 2: `calculate` conversion. | `get_weather` → `calculate` |
-| 7 | `Weather in Xyzqwerty` | Error handling | Polite "city not found", no crashes or tracebacks. | `get_weather` (Handled) |
-| 8 | `Calculate 10/0` | Bad input | Polite "division by zero is undefined", no traceback. | `calculate` (Handled) |
-| 9 | `What's 2**999999999?` | Safe calculator | Rejected safely by AST DoS guard without freezing. | `calculate` (Handled) |
+You need Python 3.10+ and a free [Groq API key](https://console.groq.com/keys).
 
----
-
-## 📂 Modular File Structure
-
-```
-task2-agent/
-├── app.py              # Streamlit chat interface with Tool Inspector & memory
-├── agent.py            # ReAct reasoning loop, Groq tool schemas, & smart routing
-├── tools/
-│   ├── __init__.py     # Package exports
-│   ├── calculator.py   # Safe AST mathematical evaluator (zero eval())
-│   ├── weather.py      # Open-Meteo geocoding & live forecast client
-│   └── search.py       # Wikipedia search & summary client
-├── requirements.txt    # Project dependencies
-├── .env.example        # Environment variable template
-└── README.md           # Architecture, documentation, and evaluation guide
-```
-
----
-
-## 🚀 Local Run Steps
-
-### 1. Clone & Enter Directory
 ```bash
-git clone <your-repo-url>
-cd task2-agent
-```
+git clone https://github.com/shruti01410/ai-agent-tool-calling.git
+cd ai-agent-tool-calling
 
-### 2. Set Up Virtual Environment
-```bash
-python -m venv venv
-# On Windows:
-venv\Scripts\activate
-# On Linux/macOS:
-source venv/bin/activate
-```
+python -m venv .venv
+.venv\Scripts\activate            # macOS/Linux: source .venv/bin/activate
 
-### 3. Install Dependencies
-```bash
 pip install -r requirements.txt
-```
+copy .env.example .env            # macOS/Linux: cp .env.example .env
+# open .env and paste your GROQ_API_KEY
 
-### 4. Configure Environment Variables
-Copy `.env.example` to `.env`:
-```bash
-cp .env.example .env
-```
-Add your Groq API key (free at [console.groq.com/keys](https://console.groq.com/keys)):
-```env
-GROQ_API_KEY=gsk_your_key_here
-```
-
-### 5. Launch the Streamlit App
-```bash
 streamlit run app.py
 ```
-Open `http://localhost:8501` in your browser.
 
----
+**Deploying on Streamlit Cloud:** main file `app.py`, with `GROQ_API_KEY = "gsk_..."` under **Secrets**. The server key stays on the server. The sidebar key box is optional and starts empty.
 
-## 🌐 Deploy to Streamlit Community Cloud
+## Model
 
-1. Push your repository to GitHub.
-2. Sign in to [share.streamlit.io](https://share.streamlit.io).
-3. Select your repository, branch (`main`), and main file path (`app.py`).
-4. In **Advanced Settings → Secrets**, add:
-   ```toml
-   GROQ_API_KEY = "gsk_your_key_here"
-   ```
-5. Click **Deploy**. Test the live link in an incognito window.
+The default is **`openai/gpt-oss-120b`** on Groq. It reliably returns well-formed tool calls and knows when *not* to call a tool. The sidebar has a model picker that lists the recommended tool-calling models available to your key (`openai/gpt-oss-120b`, `qwen/qwen3.8-27b`, `openai/gpt-oss-20b`, `llama-3.3-70b-versatile`). If Groq hits a rate limit or a network call fails, you see a friendly message instead of a crash.
+
+## Project structure
+
+```
+app.py               Streamlit chat UI, sidebar, Tool Inspector
+agent.py             Reasoning loop (LLM ↔ tools, max 5 rounds) and tool schemas
+tools/calculator.py  Safe AST calculator
+tools/weather.py     Open-Meteo weather
+tools/search.py      Wikipedia search
+.env.example         Template for your API key
+```
+
+## Tech stack
+
+Python · Streamlit · Groq API (OpenAI-compatible tool calling) · Open-Meteo API · Wikipedia API · Python `ast`
