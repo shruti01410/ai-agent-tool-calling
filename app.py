@@ -53,13 +53,16 @@ st.markdown(
 with st.sidebar:
     st.title("⚙️ Agent Settings")
 
+    # The server key (env var / Streamlit secret) is never put into the widget,
+    # so it is never sent to the browser. Users may optionally paste their own key.
     api_key_env = os.getenv("GROQ_API_KEY", "")
-    api_key = st.text_input(
-        "Groq API Key",
-        value=api_key_env,
+    user_key = st.text_input(
+        "Groq API Key (optional)",
+        value="",
         type="password",
-        help="Get a free API key at https://console.groq.com/keys",
+        help="Leave empty to use the app's built-in key, or paste your own from https://console.groq.com/keys",
     )
+    api_key = user_key.strip() or api_key_env
 
     # Prioritize models with known tool-calling support
     recommended_models = [
